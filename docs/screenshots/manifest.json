@@ -1,0 +1,15 @@
+{
+  "screenshots": [
+    {
+      "file": "musicbrainz-helper-overview.png",
+      "alt": "MusicBrainz logo centred between smaller Lidarr and Navidrome logos, with music metadata tags, ratings and library folders",
+      "kind": "illustration",
+      "created": "2026-12-14",
+      "primary": true,
+      "public": true,
+      "width": 1536,
+      "height": 1024,
+      "sha256": "e22f635e634418b2e12bcaa26f453bdf2f4f137e43cbb1390b1fc2a3d3efa4d0"
+    }
+  ]
+}

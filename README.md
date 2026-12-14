@@ -1,5 +1,7 @@
 # MusicBrainz Helper
 
+![MusicBrainz logo centred between smaller Lidarr and Navidrome logos, with music metadata tags, ratings and library folders](docs/screenshots/musicbrainz-helper-overview.png)
+
 Tools for contributing ratings, genres, and missing Apple Music catalog data to
 MusicBrainz with reviewable, rate-limited workflows.
 
