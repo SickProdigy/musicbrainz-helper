@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import time
+import uuid
 import unicodedata
 import webbrowser
 from dataclasses import dataclass
@@ -401,6 +402,33 @@ class MusicBrainzClient:
         return matches
 
 
+def linked_musicbrainz_artist(client, resources):
+    """Resolve Apple URLs through their artist relationships, never by display name."""
+    artists = set()
+    for resource in dict.fromkeys(resources):
+        try:
+            record = client.request_json("url", {"resource": resource, "inc": "artist-rels", "fmt": "json"})
+        except OSError as error:
+            if getattr(getattr(error, "response", None), "status_code", None) == 404:
+                continue
+            raise RuntimeError("MusicBrainz relationship lookup failed. Try again later.") from error
+        for relation in record["relations"]:
+            if relation.get("target-type") == "artist" and not relation.get("ended"):
+                artists.add(str(uuid.UUID(relation["artist"]["id"])))
+    if len(artists) > 1:
+        raise ValueError("These Apple Music links identify multiple MusicBrainz artists. Review them on MusicBrainz.")
+    return next(iter(artists), None)
+
+
+def apple_artist_match(client, value, country, artist_id):
+    pasted = urlparse(value.strip())
+    source = f"https://music.apple.com/{country.lower()}/artist/{artist_id}"
+    return linked_musicbrainz_artist(client, [
+        source, *(["https://music.apple.com" + pasted.path.rstrip("/")] if "/artist/" in pasted.path else []),
+        f"https://music.apple.com/us/artist/{artist_id}", f"https://music.apple.com/artist/{artist_id}",
+    ])
+
+
 def choose_exact_artist(matches: list[Match]) -> str | None:
     exact = [match for match in matches if match.exact]
     return exact[0].mbid if len(exact) == 1 else None
@@ -637,8 +665,9 @@ def main() -> int:
     artist_id, artist_name = apple.resolve_artist(args.apple_artist)
     logging.info("Apple artist: %s (%s)", artist_name, artist_id)
 
-    artist_matches = musicbrainz.artist_matches(artist_name)
-    artist_mbid = args.artist_mbid or choose_exact_artist(artist_matches)
+    artist_mbid = args.artist_mbid or apple_artist_match(musicbrainz, args.apple_artist, args.country, artist_id)
+    artist_matches = [] if artist_mbid else musicbrainz.artist_matches(artist_name)
+    artist_mbid = artist_mbid or choose_exact_artist(artist_matches)
     if artist_mbid:
         logging.info("MusicBrainz artist selected: %s", artist_mbid)
     else:

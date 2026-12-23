@@ -9,6 +9,18 @@ from musicbrainz_helper import new_artist as helper
 
 
 class NewArtistHelperTests(unittest.TestCase):
+    def test_apple_artist_relationship_lookup(self):
+        client = Mock()
+        mbid = "70000000-0000-4000-8000-000000000001"
+        client.request_json.side_effect = [
+            {"relations": []},
+            {"relations": [{"target-type": "artist", "artist": {"id": mbid}}]},
+        ]
+        self.assertEqual(helper.linked_musicbrainz_artist(client, ["canonical", "pasted"]), mbid)
+        client.request_json.side_effect = OSError("busy")
+        with self.assertRaisesRegex(RuntimeError, "lookup failed"):
+            helper.linked_musicbrainz_artist(client, ["canonical"])
+
     def test_release_lookup_retries_transient_musicbrainz_failure(self):
         unavailable = Mock(status_code=503, headers={"Retry-After": "1"})
         available = Mock(status_code=200, headers={})
