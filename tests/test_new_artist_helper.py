@@ -9,6 +9,36 @@ from musicbrainz_helper import new_artist as helper
 
 
 class NewArtistHelperTests(unittest.TestCase):
+    def test_restart_reuses_successful_lookups_and_retries_failed_requests(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "catalog.sqlite"
+            cache = helper.LookupCheckpoint(path, "artist")
+            apple = helper.AppleClient("us", cache)
+            apple.session.get = Mock()
+            apple.session.get.return_value.json.return_value = {"results": [{"artistId": 1}]}
+            self.assertEqual(apple.lookup(1), [{"artistId": 1}])
+            mb = helper.MusicBrainzClient(cache)
+            mb._fetch = Mock(side_effect=[{"name": "Artist"}, RuntimeError("busy")])
+            mb.request_json("artist/1")
+            with self.assertRaisesRegex(RuntimeError, "busy"):
+                mb.request_json("release", {"query": "example"})
+            cache.db.close()
+
+            cache = helper.LookupCheckpoint(path, "artist")
+            apple = helper.AppleClient("us", cache)
+            apple.session.get = Mock(side_effect=AssertionError("unexpected Apple lookup"))
+            self.assertEqual(apple.lookup(1), [{"artistId": 1}])
+            mb = helper.MusicBrainzClient(cache)
+            mb._fetch = Mock(return_value={"releases": []})
+            self.assertEqual(mb.request_json("artist/1"), {"name": "Artist"})
+            mb.request_json("release", {"query": "example"})
+            mb._fetch.assert_called_once()
+            cache.finish()
+            mb.request_json("artist/1")
+            self.assertEqual(2, mb._fetch.call_count)
+            cache.db.close()
+
     def test_apple_artist_relationship_lookup(self):
         client = Mock()
         mbid = "70000000-0000-4000-8000-000000000001"

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import uuid
 import unicodedata
@@ -97,6 +98,7 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Output HTML path (default: logs/new-artist-reports/<artist>-apple-music-import.html).",
     )
+    parser.add_argument("--checkpoint-db", type=Path, help="Database for resuming unfinished catalog lookups.")
     parser.add_argument("--open", action="store_true", help="Open the generated report in a browser.")
     parser.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="INFO")
     return parser.parse_args()
@@ -191,8 +193,38 @@ def extract_apple_id(value: str) -> tuple[int, str]:
     return int(query_id or path_id), "track" if query_id else kind
 
 
+class LookupCheckpoint:
+    """Commit each successful provider lookup so an interrupted artist can resume."""
+
+    def __init__(self, path, scope):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(path, timeout=30)
+        self.scope = scope
+        with self.db:
+            self.db.execute("CREATE TABLE IF NOT EXISTS lookups "
+                            "(scope TEXT, request TEXT, saved INTEGER, payload TEXT, PRIMARY KEY(scope, request))")
+            self.db.execute("DELETE FROM lookups WHERE saved < ?", (time.time() - 30 * 86400,))
+
+    def lookup(self, endpoint, params, fetch):
+        key = json.dumps([endpoint, params], sort_keys=True)
+        row = self.db.execute("SELECT payload FROM lookups WHERE scope=? AND request=?",
+                              (self.scope, key)).fetchone()
+        if row:
+            return json.loads(row[0])
+        value = fetch()
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO lookups VALUES(?,?,?,?)",
+                            (self.scope, key, int(time.time()), json.dumps(value)))
+        return value
+
+    def finish(self):
+        with self.db:
+            self.db.execute("DELETE FROM lookups WHERE scope=?", (self.scope,))
+
+
 class AppleClient:
-    def __init__(self, country: str) -> None:
+    def __init__(self, country: str, checkpoint=None) -> None:
+        self.checkpoint = checkpoint
         self.country = country.lower()
         self.session = requests.Session()
         self.session.headers.update({"User-Agent": CLIENT})
@@ -201,6 +233,11 @@ class AppleClient:
         params: dict[str, object] = {"id": apple_id, "country": self.country, "limit": limit}
         if entity:
             params["entity"] = entity
+        if self.checkpoint:
+            return self.checkpoint.lookup(APPLE_LOOKUP_URL, params, lambda: self._fetch(params))
+        return self._fetch(params)
+
+    def _fetch(self, params):
         response = self.session.get(APPLE_LOOKUP_URL, params=params, timeout=30)
         response.raise_for_status()
         payload = response.json()
@@ -291,7 +328,8 @@ class AppleClient:
 
 
 class MusicBrainzClient:
-    def __init__(self) -> None:
+    def __init__(self, checkpoint=None) -> None:
+        self.checkpoint = checkpoint
         self.session = requests.Session()
         contact = os.getenv("MB_CONTACT", "https://github.com/SickProdigy/musicbrainz-helper")
         self.session.headers.update(
@@ -301,6 +339,11 @@ class MusicBrainzClient:
 
     def request_json(self, path: str, params: dict[str, object] | None = None) -> dict:
         """GET MusicBrainz JSON with rate limiting and transient-failure retries."""
+        if self.checkpoint:
+            return self.checkpoint.lookup("musicbrainz/" + path, params, lambda: self._fetch(path, params))
+        return self._fetch(path, params)
+
+    def _fetch(self, path, params):
         for attempt, delay in enumerate((*MUSICBRAINZ_RETRY_DELAYS, 0), start=1):
             wait = self.next_request_at - time.monotonic()
             if wait > 0:
@@ -660,8 +703,18 @@ def main() -> int:
     if args.max_releases is not None and args.max_releases < 1:
         raise SystemExit("--max-releases must be at least 1.")
 
-    apple = AppleClient(args.country)
-    musicbrainz = MusicBrainzClient()
+    default_dir = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "musicbrainz-helper"
+    scope = json.dumps([extract_apple_id(args.apple_artist), args.country.lower(), args.artist_mbid])
+    checkpoint = LookupCheckpoint(args.checkpoint_db or default_dir / "catalog.sqlite", scope)
+    try:
+        return build_report(args, checkpoint)
+    finally:
+        checkpoint.db.close()
+
+
+def build_report(args, checkpoint):
+    apple = AppleClient(args.country, checkpoint)
+    musicbrainz = MusicBrainzClient(checkpoint)
     artist_id, artist_name = apple.resolve_artist(args.apple_artist)
     logging.info("Apple artist: %s (%s)", artist_name, artist_id)
 
@@ -686,18 +739,18 @@ def main() -> int:
 
     output = args.output or Path("logs/new-artist-reports") / f"{safe_filename(artist_name)}-apple-music-import.html"
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        render_report(
-            artist_name,
-            artist_id,
-            artist_matches,
-            artist_mbid,
-            selected_artist_name,
-            release_rows,
-            args,
-        ),
-        encoding="utf-8",
-    )
+    report = render_report(artist_name, artist_id, artist_matches, artist_mbid,
+                           selected_artist_name, release_rows, args)
+    staged_path = output.with_name(f".catalog-{uuid.uuid4().hex}.tmp")
+    try:
+        with staged_path.open("x", encoding="utf-8") as staged:
+            staged.write(report)
+        if output.exists():
+            staged_path.chmod(output.stat().st_mode & 0o777)
+        os.replace(staged_path, output)
+    finally:
+        staged_path.unlink(missing_ok=True)
+    checkpoint.finish()
     summary = {
         "artist": artist_name,
         "apple_artist_id": artist_id,

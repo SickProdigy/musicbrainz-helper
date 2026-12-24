@@ -201,6 +201,8 @@ system instead: it creates a local review page whose buttons open the official
 MusicBrainz release editor with Apple metadata already filled in. The helper
 never submits an edit by itself.
 
+Unfinished catalog runs retain successful Apple and MusicBrainz lookups for up to 30 days. Rerun the command to resume. Completing the report clears that artist’s lookup checkpoint, so the next comparison is fresh.
+
 Review pages default to `logs/new-artist-reports/<artist>-apple-music-import.html`; `--output PATH` selects another location.
 
 Preview an Apple Music artist catalog and generate the review page:
@@ -500,6 +502,6 @@ Arr-scripts calls the same entry point with `enqueue`, `work`, and `library`. It
 
 A caller may supply generated-rating provenance with `RATINGS_GENERATED_RATINGS=/path/to/generated-ratings.json`, or `RATINGS_GENERATED_RATINGS_DIR=/path/to/scoped-state`. The worker checks the song and recording identity before using a source label. MusicBrainz-derived values stay excluded; later personal changes remain eligible. Arr-scripts passes this path automatically without adding a SonicRatings dependency to this package.
 
-Package version is **0.5.6**. Publish its matching version tag before deploying the corresponding arr-scripts pin. Standalone helper use requires only this package; arr-scripts pins tested helper releases during installation.
+Package version is **0.5.7**. Publish its matching version tag before deploying the corresponding arr-scripts pin. Standalone helper use requires only this package; arr-scripts pins tested helper releases during installation.
 
 Run checks with `python -B -m unittest discover -s tests -p 'test_*.py'`.
